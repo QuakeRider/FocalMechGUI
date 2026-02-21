@@ -34,3 +34,5 @@ Thumbs.db
 # Local datasets and scratch work
 LISA/
 LISATest/
+thoughts/
+uv.lock
