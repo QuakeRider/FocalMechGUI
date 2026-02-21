@@ -1,0 +1,18 @@
+name: focmech
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy<2
+  - scipy
+  - pandas
+  - matplotlib
+  - obspy
+  - pyside6
+  - pyqtgraph
+  - requests
+  - keyring
+  - pip
+  - pip:
+      - -e .
+      - SKHASH

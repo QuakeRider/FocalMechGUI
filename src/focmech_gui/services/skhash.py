@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pandas as pd
+
+from focmech_gui.domain.event import Event
+from focmech_gui.services.project_settings import ProjectSettings
+from focmech_gui.services.tt_models import builtin_vmodel_path
+
+if TYPE_CHECKING:
+    from focmech_gui.services.project_settings import SkhashParams
+
+
+@dataclass(frozen=True)
+class SkhashRunResult:
+    run_dir: Path
+    control_file: Path
+    outfile1: Path
+    outfile2: Path
+    stdout: str
+    stderr: str
+
+
+def _now_run_id() -> str:
+    return datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+
+
+def _resolve_vmodel_paths(settings: ProjectSettings, run_dir: Path) -> list[str]:
+    """Resolve velocity model paths based on settings.
+
+    Returns list of paths to TVEL files for SKHASH.
+    """
+    params = settings.skhash_params
+    selection = params.vmodel_selection
+
+    # Handle built-in models
+    if selection in ("Izabal", "ak135", "iasp91"):
+        builtin_path = builtin_vmodel_path(selection)
+        return [str(_sanitize_tvel_file(builtin_path, run_dir))]
+
+    # Handle custom CSV model
+    if selection == "Custom":
+        if params.custom_vmodel_csv:
+            csv_path = Path(params.custom_vmodel_csv)
+            if csv_path.exists():
+                # Convert CSV to TVEL in run_dir
+                from focmech_gui.services.tt_models import csv_to_tvel
+
+                tvel_path = run_dir / "custom_vmodel.tvel"
+                csv_to_tvel(csv_path, tvel_path)
+                return [str(_sanitize_tvel_file(tvel_path, run_dir))]
+        # Fall back to legacy vmodel_paths if set
+        if settings.vmodel_paths:
+            return settings.vmodel_paths
+        raise ValueError("Custom velocity model selected but no CSV file provided")
+
+    # Legacy fallback
+    if settings.vmodel_paths:
+        return [
+            str(_sanitize_tvel_file(Path(p), run_dir)) for p in settings.vmodel_paths
+        ]
+
+    raise ValueError("No velocity model configured")
+
+
+def _sanitize_tvel_file(src: Path, run_dir: Path) -> Path:
+    """Write a numeric-only, comma-delimited vmodel file for SKHASH."""
+    lines = src.read_text().splitlines()
+    cleaned: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split()
+        if len(parts) < 2:
+            continue
+        try:
+            depth = float(parts[0])
+            vp = float(parts[1])
+        except ValueError:
+            continue
+        cleaned.append(f"{depth},{vp}")
+
+    if not cleaned:
+        raise ValueError(f"Velocity model file has no numeric data: {src}")
+
+    out_path = run_dir / src.name
+    out_path.write_text("\n".join(cleaned) + "\n")
+    return out_path
+
+
+def export_skhash_run_dir(
+    project_dir: str | Path,
+    event: Event,
+    stations_df: pd.DataFrame,
+    picks_df: pd.DataFrame,
+    amp_df: pd.DataFrame | None,
+    settings: ProjectSettings,
+) -> tuple[Path, Path]:
+    """Write SKHASH inputs + control file. Returns (run_dir, control_file_path)."""
+    project_dir = Path(project_dir)
+    run_dir = project_dir / "skhash_runs" / event.event_id / _now_run_id()
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    # catfile
+    catfile = run_dir / "catfile.csv"
+    cat_df = pd.DataFrame(
+        [
+            {
+                "time": event.origin_time_utc.isoformat(),
+                "event_id": event.event_id,
+                "latitude": event.latitude,
+                "longitude": event.longitude,
+                "depth": event.depth_km,
+                "horz_uncert_km": event.horz_uncert_km
+                if event.horz_uncert_km is not None
+                else "",
+                "vert_uncert_km": event.vert_uncert_km
+                if event.vert_uncert_km is not None
+                else "",
+            }
+        ]
+    )
+    cat_df.to_csv(catfile, index=False)
+
+    # stfile (SKHASH expects latitude/longitude/elevation + match keys)
+    stfile = run_dir / "stfile.csv"
+    stations_df.to_csv(stfile, index=False)
+
+    # fpfile (polarity)
+    fpfile = run_dir / "fpfile.csv"
+    picks_df.to_csv(fpfile, index=False)
+
+    # ampfile (S/P ratios)
+    ampfile = None
+    if amp_df is not None and not amp_df.empty:
+        ampfile = run_dir / "ampfile.csv"
+        amp_df.to_csv(ampfile, index=False)
+
+    # outputs
+    outfile1 = run_dir / "mech_preferred.csv"
+    outfile2 = run_dir / "mech_acceptable.csv"
+    outfolder_plots = run_dir / "plots"
+
+    # Resolve velocity model paths
+    vmodel_paths = _resolve_vmodel_paths(settings, run_dir)
+
+    # Get parameters
+    p: SkhashParams = settings.skhash_params
+
+    # Build control file lines
+    lines: list[str] = [
+        "# Auto-generated by focmech-gui",
+        "$input_format",
+        "skhash",
+        "$catfile",
+        str(catfile),
+        "$stfile",
+        str(stfile),
+        "$fpfile",
+        str(fpfile),
+    ]
+
+    # Add amplitude file and related params if present
+    if ampfile is not None:
+        lines.extend(
+            [
+                "$ampfile",
+                str(ampfile),
+                "$ratmin",
+                str(float(p.ratmin)),
+                "$qbadfrac",
+                str(float(p.qbadfrac)),
+            ]
+        )
+
+    # Add all parameters
+    lines.extend(
+        [
+            "$vmodel_paths",
+            *[str(p) for p in vmodel_paths],
+            "$output_angle_precision",
+            str(p.output_angle_precision),
+            "$require_network_match",
+            str(p.require_network_match),
+            "$require_station_match",
+            str(p.require_station_match),
+            "$require_channel_match",
+            str(p.require_channel_match),
+            "$require_location_match",
+            str(p.require_location_match),
+            "$allow_duplicate_stations",
+            str(p.allow_duplicate_stations),
+            "$min_polarity_weight",
+            str(float(p.min_polarity_weight)),
+            "$dang",
+            str(float(p.dang)),
+            "$nmc",
+            str(p.nmc),
+            "$maxout",
+            str(p.maxout),
+            "$badfrac",
+            str(float(p.badfrac)),
+            "$delmax",
+            str(float(p.delmax)),
+            "$max_pgap",
+            str(float(p.max_pgap)),
+            "$cangle",
+            str(float(p.cangle)),
+            "$prob_max",
+            str(float(p.prob_max)),
+            "$azmax",
+            str(float(p.azmax)),
+            "$max_agap",
+            str(float(p.max_agap)),
+            "$overwrite_output_file",
+            "True",
+            "$perturb_epicentral_location",
+            str(p.perturb_epicentral_location),
+            "$use_fortran",
+            str(p.use_fortran),
+            "$num_cpus",
+            str(p.num_cpus),
+            "$outfile1",
+            str(outfile1),
+            "$outfile2",
+            str(outfile2),
+            "$outfolder_plots",
+            str(outfolder_plots),
+            "$plot_station_names",
+            str(p.plot_station_names),
+            "",
+        ]
+    )
+
+    control = run_dir / "control_file.txt"
+    control.write_text("\n".join(lines))
+
+    return run_dir, control
+
+
+def run_skhash(
+    control_file: str | Path,
+    cwd: str | Path | None = None,
+    timeout: float | None = None,
+) -> tuple[str, str]:
+    """Run SKHASH as a subprocess. Returns (stdout, stderr)."""
+    control_file = Path(control_file)
+    skhash_cmd = shutil.which("SKHASH")
+    if not skhash_cmd:
+        raise FileNotFoundError("SKHASH executable not found in PATH")
+    proc = subprocess.run(
+        [skhash_cmd, str(control_file)],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout,
+    )
+    return proc.stdout, proc.stderr

@@ -224,6 +224,12 @@ class SkhashParamsPanel(QWidget):
         self._num_cpus = self._create_spinbox(
             "Number of CPUs:", 0, 128, 0, "Number of CPUs (0 = auto)", adv_layout
         )
+        self._plot_station_names = self._create_checkbox(
+            "Plot station names",
+            True,
+            "Show station labels on focal mechanism plots",
+            adv_layout,
+        )
 
         self._content_layout.addWidget(adv_group)
 
@@ -332,6 +338,7 @@ class SkhashParamsPanel(QWidget):
             perturb_epicentral_location=self._perturb_loc.isChecked(),
             use_fortran=self._use_fortran.isChecked(),
             num_cpus=self._num_cpus.value(),
+            plot_station_names=self._plot_station_names.isChecked(),
         )
 
     def set_params(self, params: SkhashParams) -> None:
@@ -358,6 +365,7 @@ class SkhashParamsPanel(QWidget):
         self._perturb_loc.setChecked(params.perturb_epicentral_location)
         self._use_fortran.setChecked(params.use_fortran)
         self._num_cpus.setValue(params.num_cpus)
+        self._plot_station_names.setChecked(params.plot_station_names)
 
     def set_polarity_only(self, enabled: bool) -> None:
         """Show/hide amplitude ratio parameters."""
