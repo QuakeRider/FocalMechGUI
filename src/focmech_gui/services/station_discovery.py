@@ -7,7 +7,7 @@ from obspy.geodetics.base import kilometers2degrees
 
 from focmech_gui.domain.event import Event
 from focmech_gui.domain.station import StationChannel
-from focmech_gui.services.fdsn_client import make_fdsn_client
+from focmech_gui.services.fdsn_client import make_fdsn_client, station_query_options
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class StationDiscoveryConfig:
     start_pad_s: float = 3600.0
     end_pad_s: float = 3600.0
     channel_families: set[str] | None = None
+    # Ignored for EarthScope, which no longer supports matchtimeseries.
     match_timeseries: bool = True
     include_restricted: bool = True
 
@@ -43,8 +44,8 @@ def discover_station_channels(
         starttime=t0,
         endtime=t1,
         level="response",
-        matchtimeseries=config.match_timeseries,
         includerestricted=config.include_restricted,
+        **station_query_options(config.base_url, config.match_timeseries),
     )
 
     out: list[StationChannel] = []
