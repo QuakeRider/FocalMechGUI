@@ -12,7 +12,7 @@ from obspy.core.inventory import Inventory
 
 from focmech_gui.domain.event import Event
 from focmech_gui.domain.station import StationChannel
-from focmech_gui.services.fdsn_client import make_fdsn_client
+from focmech_gui.services.fdsn_client import make_fdsn_client, station_query_options
 
 
 @dataclass(frozen=True)
@@ -320,8 +320,8 @@ def download_event_data(
             starttime=t0,
             endtime=t1,
             level="response",
-            matchtimeseries=True,
             includerestricted=True,
+            **station_query_options(cfg.base_url, True),
         )
 
     inv_all: Inventory | None = None

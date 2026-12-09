@@ -1,6 +1,15 @@
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 from obspy.clients.fdsn import Client
+
+# EarthScope (formerly IRIS DMC) hosts. In 2026 EarthScope moved fdsnws-station
+# to a new implementation that answers HTTP 410 Gone to the
+# `matchtimeseries` and `includeavailability` parameters; service.iris.edu
+# redirects there. See
+# https://ngf.earthscope.org/news/fdsnws-station-web-service-moving
+_EARTHSCOPE_HOSTS = {"service.earthscope.org", "service.iris.edu"}
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -51,3 +60,20 @@ def make_fdsn_client(
         force_redirect=True,
     )
     return client
+
+
+def is_earthscope(base_url: str) -> bool:
+    """True if base_url (URL or provider alias) points at EarthScope/IRIS."""
+    host = urlparse(_normalize_base_url(base_url)).hostname or ""
+    return host.lower() in _EARTHSCOPE_HOSTS
+
+
+def station_query_options(base_url: str, match_timeseries: bool) -> dict:
+    """Optional fdsnws-station query parameters that the provider accepts.
+
+    `matchtimeseries` is only sent to providers that still support it;
+    EarthScope rejects it with HTTP 410, so it is omitted there.
+    """
+    if match_timeseries and not is_earthscope(base_url):
+        return {"matchtimeseries": True}
+    return {}
